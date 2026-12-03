@@ -101,8 +101,6 @@ export default function RelationPivotDiagram({
   const { pivotId, childToA, childToB, pivotIndex, ids } =
     pickCommonParentPivot(path, aId);
 
-  const A = getPersonById(aId);
-  const B = getPersonById(bId);
   const pivot = getPersonById(pivotId);
   if (!pivot) return <div className="text-red-600">Pivot introuvable.</div>;
 
@@ -134,8 +132,6 @@ export default function RelationPivotDiagram({
   const nodeH = 80;
 
   // ===== Layout (même style que FamilyDiagram : unions + troncs) =====
-  const svgW = 1600;
-
   const parentsY = 40;
   const parentsGapX = 60;
   const fatherX = 350;
@@ -168,14 +164,32 @@ export default function RelationPivotDiagram({
   const chainStartY = anchorsY + nodeH + 70;
   const chainGapY = 125;
 
-  const svgH = Math.max(
-    1100,
-    chainStartY + Math.max(chainA.length, chainB.length) * chainGapY + 300
-  );
+  // ===== Zone réellement occupée par le dessin (viewBox) =====
+  const padding = 20;
+
+  const minX = Math.min(fatherX, pivotX, leftAnchorX) - padding;
+  const minY = parentsY - padding;
+
+  const maxX =
+    Math.max(motherX + nodeW, partnerX + nodeW, rightAnchorX + nodeW) + padding;
+
+  const longestChain = Math.max(chainA.length, chainB.length);
+  const contentBottomY =
+    longestChain > 0
+      ? chainStartY + (longestChain - 1) * chainGapY + nodeH
+      : anchorsY + nodeH;
+
+  const viewW = maxX - minX;
+  const viewH = contentBottomY + padding - minY;
 
   return (
-    <div className="w-full overflow-auto border rounded-xl bg-white">
-      <svg width={svgW} height={svgH} className="block">
+    <div className="w-full border rounded-xl bg-white">
+      <svg
+        viewBox={`${minX} ${minY} ${viewW} ${viewH}`}
+        preserveAspectRatio="xMidYMin meet"
+        className="block mx-auto"
+        style={{ width: "100%", maxWidth: viewW, height: "auto" }}
+      >
         {/* ===== parents (issu de) ===== */}
         <PersonNode
           x={fatherX}

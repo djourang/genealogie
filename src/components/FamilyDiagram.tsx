@@ -42,7 +42,7 @@ export default function FamilyDiagram({ focusId }: { focusId: string }) {
   const childGapY = 125;
   const childXOffset = 320;
 
-  // --- calcul dynamique largeur/hauteur du SVG ---
+  // --- calcul de la zone réellement occupée par le dessin (viewBox) ---
   const maxChildren = unions.reduce((m, u) => Math.max(m, u.enfants.length), 0);
 
   const childrenBlockHeight =
@@ -50,21 +50,43 @@ export default function FamilyDiagram({ focusId }: { focusId: string }) {
       ? childrenStartOffsetY + (maxChildren - 1) * childGapY + nodeH + 60
       : 0;
 
-  const contentBottomY = partnerY + nodeH + childrenBlockHeight;
+  const padding = 20;
 
-  const svgH = Math.max(1050, contentBottomY + 120);
-  const svgW = Math.max(1600, unionStartX + unions.length * unionGapX + 700);
+  const minX = Math.min(fatherX, unionStartX) - padding;
+  const minY = parentsY - padding;
+
+  const rightParents = motherX + nodeW;
+  const rightUnions =
+    unions.length > 0
+      ? unionStartX + (unions.length - 1) * unionGapX + childXOffset + nodeW
+      : 0;
+  const maxX = Math.max(rightParents, rightUnions) + padding;
+
+  const contentBottomY =
+    unions.length > 0 ? partnerY + nodeH + childrenBlockHeight : focusY + nodeH;
+
+  const viewW = maxX - minX;
+  const viewH = contentBottomY + padding - minY;
 
   return (
     <div
       style={{
         width: "100%",
-        overflow: "auto",
         border: "1px solid #e5e7eb",
         borderRadius: 12,
       }}
     >
-      <svg width={svgW} height={svgH}>
+      <svg
+        viewBox={`${minX} ${minY} ${viewW} ${viewH}`}
+        preserveAspectRatio="xMidYMin meet"
+        style={{
+          width: "100%",
+          maxWidth: viewW,
+          height: "auto",
+          display: "block",
+          margin: "0 auto",
+        }}
+      >
         {/* ===== PARENTS (toujours visibles, même vides) ===== */}
         <PersonNode
           x={fatherX}
@@ -83,7 +105,6 @@ export default function FamilyDiagram({ focusId }: { focusId: string }) {
           height={nodeH}
         />
 
-        {/* ===== Mariage parents + lien vers pivot : TOUJOURS ===== */}
         {/* ===== Mariage parents + lien vers pivot : TOUJOURS (sans pénétrer les formes) ===== */}
         {(() => {
           // bas des formes parents
@@ -93,10 +114,7 @@ export default function FamilyDiagram({ focusId }: { focusId: string }) {
           // ligne d’union juste sous les formes
           const unionY = Math.max(fatherBottomY, motherBottomY) + 10;
 
-          // courte descente depuis chaque parent vers la ligne d’union
-          const drop = 10;
-
-          // on évite d’entrer dans les formes : on part des centres, mais la ligne horizontale
+          // on part des centres, mais la ligne horizontale
           // est tracée ENTRE les 2 petites descentes (donc hors des formes)
           const fx = fatherCenterX;
           const mx = motherCenterX;
@@ -207,7 +225,7 @@ export default function FamilyDiagram({ focusId }: { focusId: string }) {
                 const childY = childrenStartY + i * childGapY;
 
                 const childCenterX = childX + nodeW / 2;
-                const branchY = childY + 28;
+                const branchY = childY + branchOffsetY;
 
                 return (
                   <g key={e.id}>
