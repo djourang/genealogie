@@ -1,86 +1,127 @@
 // src/components/RelationPivotDiagram.tsx
-import { findKinPath, getPersonById, getUnionsOf } from "@/lib/genealogie";
+import { getAllPersons, resolvePersonId, type Person } from "@/lib/genealogie";
 import PersonNode from "./PersonNode";
 
-type Step = { fromId: string; toId: string; type: "pere" | "mere" | "enfant" };
+/* -------------------------------------------------------
+   SCHÉMA DU LIEN DE PARENTÉ (ancêtre commun + une branche par personne)
+   Gère les demi-frères/sœurs : chaque branche a SON propre conjoint.
+------------------------------------------------------- */
 
-function buildPathIds(aId: string, path: Step[]) {
-  const ids = [aId];
-  for (const s of path) ids.push(s.toId);
-  return ids;
+type KinSchema = {
+  apex: Person; // ancêtre commun le plus proche
+  brancheA: Person[]; // de l'enfant de l'apex jusqu'à A (vide si A est l'apex)
+  brancheB: Person[]; // de l'enfant de l'apex jusqu'à B (vide si B est l'apex)
+  conjointA: Person | null; // l'autre parent au sommet de la branche A
+  conjointB: Person | null; // l'autre parent au sommet de la branche B
+  memeCouple: boolean; // true = un seul couple au sommet ; false = demi-frères/sœurs
+  libelle: string | null;
+};
+
+const parIdExact = new Map(getAllPersons().map((p) => [p.id, p]));
+
+/** Tous les ancêtres d'une personne, avec le chemin le plus court [ancêtre, ..., personne] */
+function ancetresAvecChemin(id: string): Map<string, string[]> {
+  const res = new Map<string, string[]>();
+  const queue: string[][] = [[id]];
+  while (queue.length) {
+    const chemin = queue.shift()!;
+    const cur = chemin[0];
+    if (res.has(cur)) continue;
+    const p = parIdExact.get(cur);
+    if (!p) continue;
+    res.set(cur, chemin);
+    if (p.pereId) queue.push([p.pereId, ...chemin]);
+    if (p.mereId) queue.push([p.mereId, ...chemin]);
+  }
+  return res;
 }
 
-/**
- * Pivot = parent commun (si possible)
- * Retourne:
- * - pivotId: le parent commun
- * - childToA: l'enfant du pivot côté A
- * - childToB: l'enfant du pivot côté B
- * - pivotIndex: index pivot dans ids
- * - ids: liste complète A->...->B
- */
-function pickCommonParentPivot(path: Step[], aId: string) {
-  const ids = buildPathIds(aId, path);
+function buildKinSchema(fromId: string, toId: string): KinSchema | null {
+  const a = resolvePersonId(fromId?.trim());
+  const b = resolvePersonId(toId?.trim());
+  if (!a || !b || a === b) return null;
 
-  for (let i = 1; i < ids.length - 1; i++) {
-    const cur = ids[i];
-    const prev = ids[i - 1];
-    const next = ids[i + 1];
+  const ancA = ancetresAvecChemin(a);
+  const ancB = ancetresAvecChemin(b);
 
-    const prevStep = path[i - 1];
-    const nextStep = path[i];
+  // Ancêtre commun le plus proche (à distance égale, on préfère le père)
+  let best: { id: string; ca: string[]; cb: string[] } | null = null;
+  for (const [id, ca] of ancA) {
+    const cb = ancB.get(id);
+    if (!cb) continue;
+    const d = ca.length + cb.length;
+    const bestD = best ? best.ca.length + best.cb.length : Infinity;
+    const estHomme = parIdExact.get(id)?.sexe === "m";
+    if (d < bestD || (d === bestD && estHomme)) best = { id, ca, cb };
+  }
+  if (!best) return null;
 
-    // prev -> cur est pere/mere => cur est parent de prev
-    const curIsParentOfPrev =
-      (prevStep.type === "pere" || prevStep.type === "mere") &&
-      prevStep.fromId === prev &&
-      prevStep.toId === cur;
+  const apex = parIdExact.get(best.id)!;
+  const toPersons = (ids: string[]) =>
+    ids.map((i) => parIdExact.get(i)).filter((p): p is Person => !!p);
+  const brancheA = toPersons(best.ca.slice(1));
+  const brancheB = toPersons(best.cb.slice(1));
 
-    // cur est parent de next ?
-    const curIsParentOfNext =
-      (nextStep.type === "enfant" &&
-        nextStep.fromId === cur &&
-        nextStep.toId === next) ||
-      ((nextStep.type === "pere" || nextStep.type === "mere") &&
-        nextStep.fromId === next &&
-        nextStep.toId === cur);
+  // Le conjoint est l'AUTRE parent de l'enfant de l'apex, calculé pour CHAQUE branche
+  const conjointIdDe = (branche: Person[]): string | null | undefined => {
+    const enfant = branche[0];
+    if (!enfant) return undefined; // pas de branche (lien direct)
+    return (apex.sexe === "m" ? enfant.mereId : enfant.pereId) ?? null;
+  };
+  const idA = conjointIdDe(brancheA);
+  const idB = conjointIdDe(brancheB);
 
-    if (curIsParentOfPrev && curIsParentOfNext) {
-      // le chemin part de A => prev est côté A, next côté B
-      return {
-        pivotId: cur,
-        childToA: prev,
-        childToB: next,
-        pivotIndex: i,
-        ids,
-      };
-    }
+  const memeCouple = idA === undefined || idB === undefined || idA === idB;
+  const getP = (i?: string | null) => (i ? (parIdExact.get(i) ?? null) : null);
+
+  let libelle: string | null = null;
+  if (brancheA.length === 1 && brancheB.length === 1) {
+    libelle = memeCouple
+      ? "frères et sœurs (même père et même mère)"
+      : apex.sexe === "m"
+        ? "demi-frères/sœurs de père"
+        : "demi-frères/sœurs de mère";
   }
 
-  // fallback = pivot milieu
-  const mid = Math.floor((ids.length - 1) / 2);
   return {
-    pivotId: ids[mid],
-    childToA: ids[Math.max(0, mid - 1)],
-    childToB: ids[Math.min(ids.length - 1, mid + 1)],
-    pivotIndex: mid,
-    ids,
+    apex,
+    brancheA,
+    brancheB,
+    conjointA: getP(idA),
+    conjointB: getP(idB),
+    memeCouple,
+    libelle,
   };
 }
 
-/**
- * Trouver le partenaire du pivot dans l'union qui contient childToA ou childToB
- */
-function pickUnionPartnerForChildren(pivotId: string, childIds: string[]) {
-  const unions = getUnionsOf(pivotId);
-  for (const u of unions) {
-    const kids = (u.enfants ?? []).map((e: any) => e.id);
-    if (childIds.some((cid) => kids.includes(cid))) {
-      return u.partner ?? null;
-    }
-  }
-  return null;
-}
+/* -------------------------------------------------------
+   AFFICHAGE
+   - Couple : un CADRE arrondi entoure les deux époux ; les enfants
+     descendent du point situé au bas du cadre.
+   - Fratrie : barre AU-DESSUS des enfants, alimentée par le point du
+     cadre de leurs parents. Un frère et une sœur ne sont jamais encadrés
+     ensemble, donc aucune confusion possible avec un couple.
+   - Chaque personne descend du mariage de SON père et de SA mère ;
+     on ne remonte pas au-dessus de l'ancêtre commun.
+------------------------------------------------------- */
+
+const W = 260; // largeur d'un noeud (doit matcher PersonNode)
+const H = 80; // hauteur d'un noeud
+const GAP = 60; // espace horizontal entre deux noeuds
+const ROW = 90; // espace vertical entre deux générations
+const PAS = W + GAP;
+const CADRE_FOND = "#f1f5f9"; // fond du cadre couple
+const CADRE_BORD = "#64748b"; // bord du cadre couple
+const CADRE_PAD = 12; // marge entre le cadre et les personnes
+
+type Noeud = {
+  x: number;
+  y: number;
+  person: Person | null;
+  sexeHint?: "m" | "f";
+};
+type Ligne = { x1: number; y1: number; x2: number; y2: number };
+type Cadre = { x: number; y: number; w: number; h: number };
 
 export default function RelationPivotDiagram({
   aId,
@@ -89,8 +130,8 @@ export default function RelationPivotDiagram({
   aId: string;
   bId: string;
 }) {
-  const path = findKinPath(aId, bId) as Step[] | null;
-  if (path === null) {
+  const s = buildKinSchema(aId, bId);
+  if (!s) {
     return (
       <div className="text-red-600">
         Aucun lien trouvé entre ces deux personnes.
@@ -98,293 +139,287 @@ export default function RelationPivotDiagram({
     );
   }
 
-  const { pivotId, childToA, childToB, pivotIndex, ids } =
-    pickCommonParentPivot(path, aId);
+  const noeuds: Noeud[] = [];
+  const lignes: Ligne[] = [];
+  const points: Array<[number, number]> = [];
+  const cadres: Cadre[] = [];
+  const autreSexe = (p: Person | null): "m" | "f" =>
+    p?.sexe === "m" ? "f" : "m";
 
-  const pivot = getPersonById(pivotId);
-  if (!pivot) return <div className="text-red-600">Pivot introuvable.</div>;
+  /**
+   * Couple : cadre arrondi autour des deux noeuds (xg à gauche, xd à droite).
+   * Si une personne appartient à DEUX couples (ex. MOURSAL avec 2 épouses),
+   * chaque cadre s'arrête au milieu de cette personne, derrière sa case :
+   * on voit deux cadres distincts qui se rejoignent sous elle.
+   *   coupeG = le cadre commence au milieu du noeud de gauche
+   *   coupeD = le cadre s'arrête au milieu du noeud de droite
+   * Renvoie le point au bas du cadre d'où descendent les enfants.
+   */
+  const mariage = (
+    xg: number,
+    xd: number,
+    y: number,
+    { coupeG = false, coupeD = false } = {},
+  ): [number, number] => {
+    const gauche = coupeG ? xg + W / 2 + 6 : xg - CADRE_PAD;
+    const droite = coupeD ? xd + W / 2 - 6 : xd + W + CADRE_PAD;
+    cadres.push({
+      x: gauche,
+      y: y - CADRE_PAD,
+      w: droite - gauche,
+      h: H + 2 * CADRE_PAD,
+    });
+    const p: [number, number] = [(xg + xd + W) / 2, y + H + CADRE_PAD];
+    points.push(p);
+    return p;
+  };
 
-  // couple "issu de" (parents du pivot)
-  const father = pivot.pereId ? getPersonById(pivot.pereId) : null;
-  const mother = pivot.mereId ? getPersonById(pivot.mereId) : null;
+  /**
+   * Déroule une branche : la 1re personne est déjà placée (centrée en cx, ligne y).
+   * Pour chaque génération suivante : on place l'autre parent à côté (vers l'extérieur),
+   * on trace leur mariage, puis l'enfant descend du point du mariage.
+   */
+  const derouler = (
+    branche: Person[],
+    cx: number,
+    y: number,
+    cote: "g" | "d",
+  ) => {
+    for (let i = 1; i < branche.length; i++) {
+      const parent = branche[i - 1];
+      const enfant = branche[i];
+      const conjointId = parent.sexe === "m" ? enfant.mereId : enfant.pereId;
+      const conjoint = conjointId ? (parIdExact.get(conjointId) ?? null) : null;
 
-  // couple pivot qui initie le lien (pivot + partenaire)
-  const partner = pickUnionPartnerForChildren(pivotId, [childToA, childToB]);
+      const xParent = cx - W / 2;
+      const xConjoint = cote === "g" ? xParent - PAS : xParent + PAS;
+      noeuds.push({
+        x: xConjoint,
+        y,
+        person: conjoint,
+        sexeHint: autreSexe(parent),
+      });
 
-  // anchors = enfants du couple pivot qui mènent à A et B
-  const anchorA = getPersonById(childToA);
-  const anchorB = getPersonById(childToB);
+      const [dx, dy] =
+        cote === "g"
+          ? mariage(xConjoint, xParent, y)
+          : mariage(xParent, xConjoint, y);
 
-  // chemins bruts A -> ... -> pivot -> ... -> B
-  // ids = [A, ..., childToA, pivot, childToB, ..., B]
+      y = y + H + ROW;
+      cx = dx;
+      lignes.push({ x1: dx, y1: dy, x2: dx, y2: y });
+      noeuds.push({ x: cx - W / 2, y, person: enfant });
+    }
+  };
 
-  // côté A : pivot -> childToA -> ... -> A
-  const idsFromPivotToA = ids.slice(0, pivotIndex + 1).reverse();
-  // côté B : pivot -> childToB -> ... -> B
-  const idsFromPivotToB = ids.slice(pivotIndex);
+  /** Place la 1re personne d'une branche sous un point de mariage, puis déroule. */
+  const brancheSousPoint = (
+    branche: Person[],
+    px: number,
+    py: number,
+    cote: "g" | "d",
+  ) => {
+    if (!branche.length) return;
+    const y = py + ROW;
+    lignes.push({ x1: px, y1: py, x2: px, y2: y });
+    noeuds.push({ x: px - W / 2, y, person: branche[0] });
+    derouler(branche, px, y, cote);
+  };
 
-  // on retire pivot + l’ancre (childToA / childToB),
-  // car ils sont déjà affichés en haut (pivot) et en "anchor" (childToA/B)
-  const chainA = idsFromPivotToA.slice(2); // => [ ... , A ]
-  const chainB = idsFromPivotToB.slice(2); // => [ ... , B ]
+  const y0 = 0; // ancêtre commun + conjoint(s)
+  const yEnfants = y0 + H + ROW;
 
-  const nodeW = 260;
-  const nodeH = 80;
+  if (s.memeCouple) {
+    // ===== Un seul couple : ancêtre ⚭ conjoint =====
+    const conjoint = s.conjointA ?? s.conjointB;
+    noeuds.push({ x: 0, y: y0, person: s.apex });
+    noeuds.push({
+      x: PAS,
+      y: y0,
+      person: conjoint,
+      sexeHint: autreSexe(s.apex),
+    });
+    const [dx, dy] = mariage(0, PAS, y0);
 
-  // ===== Layout (même style que FamilyDiagram : unions + troncs) =====
-  const parentsY = 40;
-  const parentsGapX = 60;
-  const fatherX = 350;
-  const motherX = fatherX + nodeW + parentsGapX;
+    if (s.brancheA.length && s.brancheB.length) {
+      // Fratrie : barre noire AU-DESSUS des enfants (pas de point)
+      const cxA = dx - PAS / 2;
+      const cxB = dx + PAS / 2;
+      const barreY = yEnfants - 30;
+      lignes.push(
+        { x1: dx, y1: dy, x2: dx, y2: barreY },
+        { x1: cxA, y1: barreY, x2: cxB, y2: barreY },
+        { x1: cxA, y1: barreY, x2: cxA, y2: yEnfants },
+        { x1: cxB, y1: barreY, x2: cxB, y2: yEnfants },
+      );
+      noeuds.push({ x: cxA - W / 2, y: yEnfants, person: s.brancheA[0] });
+      noeuds.push({ x: cxB - W / 2, y: yEnfants, person: s.brancheB[0] });
+      derouler(s.brancheA, cxA, yEnfants, "g");
+      derouler(s.brancheB, cxB, yEnfants, "d");
+    } else {
+      // Lien direct (ex. grand-père -> petit-fils)
+      brancheSousPoint(
+        s.brancheA.length ? s.brancheA : s.brancheB,
+        dx,
+        dy,
+        "d",
+      );
+    }
+  } else {
+    // ===== Demi-frères/sœurs : conjointA ⚭ ancêtre ⚭ conjointB =====
+    // Deux cadres séparés qui se rejoignent sous l'ancêtre commun.
+    const xA = 0;
+    const xApex = PAS;
+    const xB = 2 * PAS;
+    noeuds.push({
+      x: xA,
+      y: y0,
+      person: s.conjointA,
+      sexeHint: autreSexe(s.apex),
+    });
+    noeuds.push({ x: xApex, y: y0, person: s.apex });
+    noeuds.push({
+      x: xB,
+      y: y0,
+      person: s.conjointB,
+      sexeHint: autreSexe(s.apex),
+    });
 
-  const fatherCenterX = fatherX + nodeW / 2;
-  const motherCenterX = motherX + nodeW / 2;
+    const [ax, ay] = mariage(xA, xApex, y0, { coupeD: true });
+    const [bx, by] = mariage(xApex, xB, y0, { coupeG: true });
+    brancheSousPoint(s.brancheA, ax, ay, "g");
+    brancheSousPoint(s.brancheB, bx, by, "d");
+  }
 
-  const unionParentsY = parentsY + nodeH + 10;
-  const unionParentsDotX = (fatherCenterX + motherCenterX) / 2;
-
-  const coupleGapX = 60;
-  const pivotX = unionParentsDotX - nodeW / 2;
-  const coupleY = unionParentsY + 55;
-  const partnerX = pivotX + nodeW + coupleGapX;
-
-  const pivotCenterX = pivotX + nodeW / 2;
-  const partnerCenterX = partnerX + nodeW / 2;
-
-  const unionCoupleY = coupleY + nodeH + 10;
-  const unionCoupleDotX = (pivotCenterX + partnerCenterX) / 2;
-
-  const anchorsY = unionCoupleY + 70;
-  const leftAnchorX = 260;
-  const rightAnchorX = 1050;
-
-  const leftAnchorCenterX = leftAnchorX + nodeW / 2;
-  const rightAnchorCenterX = rightAnchorX + nodeW / 2;
-
-  const chainStartY = anchorsY + nodeH + 70;
-  const chainGapY = 125;
-
-  // ===== Zone réellement occupée par le dessin (viewBox) =====
-  const padding = 20;
-
-  const minX = Math.min(fatherX, pivotX, leftAnchorX) - padding;
-  const minY = parentsY - padding;
-
+  // ===== Zone occupée (viewBox) =====
+  const pad = 20;
+  const minX =
+    Math.min(...noeuds.map((n) => n.x), ...cadres.map((c) => c.x)) - pad;
   const maxX =
-    Math.max(motherX + nodeW, partnerX + nodeW, rightAnchorX + nodeW) + padding;
-
-  const longestChain = Math.max(chainA.length, chainB.length);
-  const contentBottomY =
-    longestChain > 0
-      ? chainStartY + (longestChain - 1) * chainGapY + nodeH
-      : anchorsY + nodeH;
-
+    Math.max(...noeuds.map((n) => n.x + W), ...cadres.map((c) => c.x + c.w)) +
+    pad;
+  const minY = Math.min(y0, ...cadres.map((c) => c.y)) - pad;
+  const maxY = Math.max(...noeuds.map((n) => n.y + H)) + pad;
   const viewW = maxX - minX;
-  const viewH = contentBottomY + padding - minY;
+  const viewH = maxY - minY;
 
   return (
     <div className="w-full border rounded-xl bg-white">
+      {s.libelle && (
+        <p className="px-4 pt-3 text-sm">
+          Ce sont des <strong>{s.libelle}</strong>.
+        </p>
+      )}
+
       <svg
         viewBox={`${minX} ${minY} ${viewW} ${viewH}`}
         preserveAspectRatio="xMidYMin meet"
         className="block mx-auto"
         style={{ width: "100%", maxWidth: viewW, height: "auto" }}
       >
-        {/* ===== parents (issu de) ===== */}
-        <PersonNode
-          x={fatherX}
-          y={parentsY}
-          person={father}
-          sexeHint="m"
-          width={nodeW}
-          height={nodeH}
-        />
-        <PersonNode
-          x={motherX}
-          y={parentsY}
-          person={mother}
-          sexeHint="f"
-          width={nodeW}
-          height={nodeH}
-        />
-
-        {/* union parents -> (descente vers le couple pivot) */}
-        <line
-          x1={fatherCenterX}
-          y1={parentsY + nodeH}
-          x2={fatherCenterX}
-          y2={unionParentsY}
-          stroke="black"
-        />
-        <line
-          x1={motherCenterX}
-          y1={parentsY + nodeH}
-          x2={motherCenterX}
-          y2={unionParentsY}
-          stroke="black"
-        />
-        <line
-          x1={fatherCenterX}
-          y1={unionParentsY}
-          x2={motherCenterX}
-          y2={unionParentsY}
-          stroke="black"
-        />
-        <circle cx={unionParentsDotX} cy={unionParentsY} r={4} fill="black" />
-        <line
-          x1={unionParentsDotX}
-          y1={unionParentsY}
-          x2={unionParentsDotX}
-          y2={coupleY}
-          stroke="black"
-        />
-
-        {/* ===== couple qui initie le lien (pivot + partenaire) ===== */}
-        <PersonNode
-          x={pivotX}
-          y={coupleY}
-          person={pivot}
-          width={nodeW}
-          height={nodeH}
-        />
-        <PersonNode
-          x={partnerX}
-          y={coupleY}
-          person={partner}
-          sexeHint={pivot.sexe === "m" ? "f" : "m"}
-          width={nodeW}
-          height={nodeH}
-        />
-
-        <line
-          x1={pivotCenterX}
-          y1={coupleY + nodeH}
-          x2={pivotCenterX}
-          y2={unionCoupleY}
-          stroke="black"
-        />
-        <line
-          x1={partnerCenterX}
-          y1={coupleY + nodeH}
-          x2={partnerCenterX}
-          y2={unionCoupleY}
-          stroke="black"
-        />
-        <line
-          x1={pivotCenterX}
-          y1={unionCoupleY}
-          x2={partnerCenterX}
-          y2={unionCoupleY}
-          stroke="black"
-        />
-        <circle cx={unionCoupleDotX} cy={unionCoupleY} r={4} fill="black" />
-
-        {/* branches vers anchors */}
-        <line
-          x1={unionCoupleDotX}
-          y1={unionCoupleY}
-          x2={leftAnchorCenterX}
-          y2={anchorsY}
-          stroke="black"
-        />
-        <line
-          x1={unionCoupleDotX}
-          y1={unionCoupleY}
-          x2={rightAnchorCenterX}
-          y2={anchorsY}
-          stroke="black"
-        />
-
-        <PersonNode
-          x={leftAnchorX}
-          y={anchorsY}
-          person={anchorA}
-          width={nodeW}
-          height={nodeH}
-        />
-        <PersonNode
-          x={rightAnchorX}
-          y={anchorsY}
-          person={anchorB}
-          width={nodeW}
-          height={nodeH}
-        />
-
-        {/* ===== dérouler vers A (colonne gauche) ===== */}
-        {chainA.map((pid, i) => {
-          const p = getPersonById(pid);
-          const x = leftAnchorX;
-          const y = chainStartY + i * chainGapY;
-          const cx = x + nodeW / 2;
-
-          if (i === 0) {
-            // première personne après l’ancre : ligne depuis anchorA
-            return (
-              <g key={`A-${pid}-${i}`}>
-                <line
-                  x1={leftAnchorCenterX}
-                  y1={anchorsY + nodeH}
-                  x2={leftAnchorCenterX}
-                  y2={y}
-                  stroke="black"
-                />
-                <PersonNode
-                  x={x}
-                  y={y}
-                  person={p}
-                  width={nodeW}
-                  height={nodeH}
-                />
-              </g>
-            );
-          }
-
-          const prevY = chainStartY + (i - 1) * chainGapY;
-          return (
-            <g key={`A-${pid}-${i}`}>
-              <line x1={cx} y1={prevY + nodeH} x2={cx} y2={y} stroke="black" />
-              <PersonNode x={x} y={y} person={p} width={nodeW} height={nodeH} />
-            </g>
-          );
-        })}
-
-        {/* ===== dérouler vers B (colonne droite) ===== */}
-        {chainB.map((pid, i) => {
-          const p = getPersonById(pid);
-          const x = rightAnchorX;
-          const y = chainStartY + i * chainGapY;
-          const cx = x + nodeW / 2;
-
-          if (i === 0) {
-            return (
-              <g key={`B-${pid}-${i}`}>
-                <line
-                  x1={rightAnchorCenterX}
-                  y1={anchorsY + nodeH}
-                  x2={rightAnchorCenterX}
-                  y2={y}
-                  stroke="black"
-                />
-                <PersonNode
-                  x={x}
-                  y={y}
-                  person={p}
-                  width={nodeW}
-                  height={nodeH}
-                />
-              </g>
-            );
-          }
-
-          const prevY = chainStartY + (i - 1) * chainGapY;
-          return (
-            <g key={`B-${pid}-${i}`}>
-              <line x1={cx} y1={prevY + nodeH} x2={cx} y2={y} stroke="black" />
-              <PersonNode x={x} y={y} person={p} width={nodeW} height={nodeH} />
-            </g>
-          );
-        })}
+        {/* Cadres des couples (dessinés en premier, en arrière-plan) */}
+        {cadres.map((c, i) => (
+          <rect
+            key={`c${i}`}
+            x={c.x}
+            y={c.y}
+            width={c.w}
+            height={c.h}
+            rx={16}
+            fill={CADRE_FOND}
+            fillOpacity={0.6}
+            stroke={CADRE_BORD}
+            strokeWidth={1.5}
+          />
+        ))}
+        {lignes.map((l, i) => (
+          <line
+            key={`l${i}`}
+            x1={l.x1}
+            y1={l.y1}
+            x2={l.x2}
+            y2={l.y2}
+            stroke="black"
+            strokeWidth={1.5}
+          />
+        ))}
+        {points.map(([cx, cy], i) => (
+          <circle key={`p${i}`} cx={cx} cy={cy} r={4} fill="black" />
+        ))}
+        {noeuds.map((n, i) => (
+          <PersonNode
+            key={`n${i}`}
+            x={n.x}
+            y={n.y}
+            person={n.person}
+            sexeHint={n.sexeHint}
+            width={W}
+            height={H}
+          />
+        ))}
       </svg>
+
+      {/* ===== Légende ===== */}
+      <div className="flex flex-wrap gap-6 px-4 pb-3 text-sm">
+        <span className="flex items-center gap-2">
+          <svg width="44" height="18">
+            <rect
+              x="1"
+              y="1"
+              width="42"
+              height="14"
+              rx="5"
+              fill={CADRE_FOND}
+              stroke={CADRE_BORD}
+              strokeWidth="1.5"
+            />
+            <circle cx="22" cy="15" r="3" fill="black" />
+          </svg>
+          Couple (mariage)
+        </span>
+        <span className="flex items-center gap-2">
+          <svg width="44" height="16">
+            <line
+              x1="2"
+              y1="4"
+              x2="42"
+              y2="4"
+              stroke="black"
+              strokeWidth="1.5"
+            />
+            <line
+              x1="2"
+              y1="4"
+              x2="2"
+              y2="15"
+              stroke="black"
+              strokeWidth="1.5"
+            />
+            <line
+              x1="42"
+              y1="4"
+              x2="42"
+              y2="15"
+              stroke="black"
+              strokeWidth="1.5"
+            />
+          </svg>
+          Frères et sœurs (mêmes parents)
+        </span>
+        <span className="flex items-center gap-2">
+          <svg width="20" height="16">
+            <line
+              x1="10"
+              y1="0"
+              x2="10"
+              y2="16"
+              stroke="black"
+              strokeWidth="1.5"
+            />
+          </svg>
+          Filiation (parent → enfant)
+        </span>
+      </div>
     </div>
   );
 }
