@@ -20,6 +20,15 @@ export type Person = {
 
   // Optionnel
   jumeauId?: string | null;
+
+  // Conjoint(s) connus, même sans enfant enregistré
+  conjointIds?: string[] | null;
+
+  // false = personne décédée
+  vivant?: boolean | null;
+
+  // true = fiche provisoire (ex. épouse dont le nom n'est pas connu)
+  inconnue?: boolean | null;
 };
 
 const personnes: Person[] = personnesData as Person[];
@@ -36,7 +45,7 @@ function norm(s?: string | null): string {
 
 /** Construit "NOM PERE GRANDPERE" en ignorant ce qui est manquant */
 export function formatNomComplet(
-  p: Pick<Person, "nom" | "nomPere" | "nomGrandPere">
+  p: Pick<Person, "nom" | "nomPere" | "nomGrandPere">,
 ): string {
   const parts = [p.nom, p.nomPere ?? "", p.nomGrandPere ?? ""]
     .map((s) => (s ?? "").trim())
@@ -273,7 +282,7 @@ export function getUnionsOf(personId: string): Array<{
 
   // Mes enfants (où je suis père si homme, mère si femme)
   const myKids = personnes.filter((p) =>
-    isMale ? p.pereId === resolvedMeId : p.mereId === resolvedMeId
+    isMale ? p.pereId === resolvedMeId : p.mereId === resolvedMeId,
   );
 
   // Groupement par partenaire (mereId si homme, pereId si femme)
@@ -283,6 +292,15 @@ export function getUnionsOf(personId: string): Array<{
     const arr = map.get(partnerKey) ?? [];
     arr.push(kid);
     map.set(partnerKey, arr);
+  }
+
+  // Conjoints sans enfant enregistré (champ conjointIds, dans un sens ou dans l'autre)
+  const conjoints = new Set<string>(me.conjointIds ?? []);
+  for (const p of personnes) {
+    if (p.conjointIds?.includes(resolvedMeId)) conjoints.add(p.id);
+  }
+  for (const cid of conjoints) {
+    if (!map.has(cid)) map.set(cid, []);
   }
 
   const unions = Array.from(map.entries()).map(([partnerId, enfants]) => {

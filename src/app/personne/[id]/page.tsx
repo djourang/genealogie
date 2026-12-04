@@ -1,23 +1,17 @@
 // src/app/personne/[id]/page.tsx
-"use client";
-
+// Page serveur : la fiche est calculée sur le serveur,
+// seul le schéma (déjà dessiné) est envoyé au navigateur.
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import FamilyDiagram from "@/components/FamilyDiagram";
-import { getAllPersons, getPersonById } from "@/lib/genealogie";
+import { getPersonById } from "@/lib/genealogie";
 
-export default function PersonSchemaPage() {
-  const params = useParams(); // <-- vient de l'URL
-  const raw = params?.id;
-
-  // si jamais Next renvoie un tableau (rare), on prend le 1er
-  const idUrl = decodeURIComponent(
-    Array.isArray(raw) ? raw[0] : raw ?? ""
-  ).trim();
-
-  const examples = getAllPersons()
-    .slice(0, 20)
-    .map((p) => p.id);
+export default async function PersonSchemaPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const idUrl = decodeURIComponent(id ?? "").trim();
 
   const person = idUrl ? getPersonById(idUrl) : undefined;
 
@@ -34,11 +28,12 @@ export default function PersonSchemaPage() {
         <div className="text-red-600">Paramètre [id] non reçu.</div>
       ) : !person ? (
         <div className="text-red-600">
-          Personne introuvable pour cet ID. (Vérifie que l’ID correspond bien à
-          un ID du JSON.)
+          Personne introuvable pour cet ID ({idUrl}). Vérifie que l’ID
+          correspond bien à un ID du fichier personnes.json.
         </div>
       ) : (
-        <FamilyDiagram focusId={idUrl} />
+        // on passe l'id réel du fichier (et non celui de l'adresse)
+        <FamilyDiagram focusId={person.id} />
       )}
     </main>
   );

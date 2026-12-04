@@ -139,6 +139,14 @@ export default function RelationPivotDiagram({
     );
   }
 
+  // Personnes de la chaîne : A, B, toutes les personnes entre eux et l'ancêtre commun
+  // (leur contour est surligné en couleur)
+  const chaine = new Set<string>([
+    s.apex.id,
+    ...s.brancheA.map((p) => p.id),
+    ...s.brancheB.map((p) => p.id),
+  ]);
+
   const noeuds: Noeud[] = [];
   const lignes: Ligne[] = [];
   const points: Array<[number, number]> = [];
@@ -355,6 +363,7 @@ export default function RelationPivotDiagram({
             sexeHint={n.sexeHint}
             width={W}
             height={H}
+            surligne={!!n.person && chaine.has(n.person.id)}
           />
         ))}
       </svg>
