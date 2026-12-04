@@ -1,6 +1,37 @@
 // src/components/PersonNode.tsx
 import { Person } from "@/lib/genealogie";
 
+// Rôle de la personne dans le diagramme : décide des couleurs.
+// La forme, elle, dépend toujours du sexe : rectangle = homme, ellipse = femme.
+export type PersonRole = "pivot" | "partenaire" | "famille";
+
+const COULEURS: Record<
+  PersonRole,
+  { fond: string; bordure: string; texte: string; texteSecondaire: string }
+> = {
+  // personne choisie
+  pivot: {
+    fond: "#EEEDFE",
+    bordure: "#534AB7",
+    texte: "#3C3489",
+    texteSecondaire: "#534AB7",
+  },
+  // épouse / époux
+  partenaire: {
+    fond: "#E1F5EE",
+    bordure: "#0F6E56",
+    texte: "#085041",
+    texteSecondaire: "#0F6E56",
+  },
+  // parents, enfants et autres
+  famille: {
+    fond: "#F1EFE8",
+    bordure: "#5F5E5A",
+    texte: "#444441",
+    texteSecondaire: "#5F5E5A",
+  },
+};
+
 type Props = {
   x: number;
   y: number;
@@ -8,6 +39,7 @@ type Props = {
   sexeHint?: "m" | "f";
   width?: number;
   height?: number;
+  role?: PersonRole;
 };
 
 export default function PersonNode({
@@ -15,10 +47,12 @@ export default function PersonNode({
   y,
   person,
   sexeHint,
-  width = 260, // ✅ plus large
-  height = 80, // ✅ plus haut
+  width = 260,
+  height = 80,
+  role = "famille",
 }: Props) {
   const sexe = person?.sexe ?? sexeHint ?? "m";
+  const c = COULEURS[role];
 
   const nom = (person?.nom ?? "").trim();
   const pere = (person?.nomPere ?? "").trim();
@@ -29,6 +63,37 @@ export default function PersonNode({
   const showTop = topLine.length > 0;
   const showClan = clan.length > 0;
 
+  // personne inconnue (ex. parent absent du fichier) : bordure en pointillés
+  const inconnu = !person;
+  const dash = inconnu ? "6 4" : undefined;
+
+  const textes = (
+    <>
+      {showTop && (
+        <text
+          x={x + width / 2}
+          y={y + 30}
+          textAnchor="middle"
+          fill={c.texte}
+          fontWeight={500}
+        >
+          {topLine}
+        </text>
+      )}
+      {showClan && (
+        <text
+          x={x + width / 2}
+          y={y + 58}
+          fontSize="12"
+          textAnchor="middle"
+          fill={c.texteSecondaire}
+        >
+          {clan}
+        </text>
+      )}
+    </>
+  );
+
   if (sexe === "m") {
     return (
       <g>
@@ -38,19 +103,11 @@ export default function PersonNode({
           width={width}
           height={height}
           rx={8}
-          fill="#f3f4f6"
-          stroke="#000"
+          fill={c.fond}
+          stroke={c.bordure}
+          strokeDasharray={dash}
         />
-        {showTop && (
-          <text x={x + width / 2} y={y + 30} textAnchor="middle">
-            {topLine}
-          </text>
-        )}
-        {showClan && (
-          <text x={x + width / 2} y={y + 58} fontSize="12" textAnchor="middle">
-            {clan}
-          </text>
-        )}
+        {textes}
       </g>
     );
   }
@@ -60,21 +117,13 @@ export default function PersonNode({
       <ellipse
         cx={x + width / 2}
         cy={y + height / 2}
-        rx={width / 2} // ✅ s’élargit automatiquement si width augmente
-        ry={height / 2} // ✅ s’agrandit verticalement si height augmente
-        fill="#fff7ed"
-        stroke="#000"
+        rx={width / 2}
+        ry={height / 2}
+        fill={c.fond}
+        stroke={c.bordure}
+        strokeDasharray={dash}
       />
-      {showTop && (
-        <text x={x + width / 2} y={y + 30} textAnchor="middle">
-          {topLine}
-        </text>
-      )}
-      {showClan && (
-        <text x={x + width / 2} y={y + 58} fontSize="12" textAnchor="middle">
-          {clan}
-        </text>
-      )}
+      {textes}
     </g>
   );
 }
